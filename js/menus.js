@@ -20,38 +20,52 @@ function backdrop(ctx, t) {
 }
 
 class Title {
-  constructor(opts = {}) {
+  constructor(opts = {}, news) {
     this.t = 0;
+    this.news = news; // why we're back here, if it wasn't this player's doing
     this.item = 0;
-    this.opts = { level: 'NORMAL', ...opts };
+    this.opts = { level: Saved.get('cpu', 'NORMAL'), words: Saved.get('words', '3-5'), ...opts };
     Keyboard.show(false);
   }
 
   get items() {
-    return ['1 PLAYER VS CPU', '2 PLAYERS', `CPU SKILL: ${this.opts.level}`];
+    const start = players => () => Game.show(new Select({ ...this.opts, players }));
+    return [
+      { label: '1 PLAYER VS CPU', go: start(1) },
+      { label: Link.on ? '2 PLAYERS, 1 TABLET' : '2 PLAYERS', go: start(2) },
+      ...(Link.on ? [{ label: '2 PLAYERS, 2 TABLETS', go: () => Game.show(Link.name ? new Lobby(this.opts) : new NameScreen(this.opts)) }] : []),
+      { label: `< WORDS: ${wordLevel(this.opts.words).name} >`, cycle: step => Saved.set('words', this.opts.words = this.next(WORD_LEVELS.map(l => l.id), this.opts.words, step)) },
+      { label: `< CPU SKILL: ${this.opts.level} >`, cycle: step => Saved.set('cpu', this.opts.level = this.next(LEVELS, this.opts.level, step)) },
+    ];
+  }
+
+  // Each line's height, and the baseline of the first.
+  get rows() {
+    return Link.on ? { y: 143, h: 19.5 } : { y: 154, h: 21 };
+  }
+
+  next(list, now, step) {
+    return list[(list.indexOf(now) + step + list.length) % list.length];
   }
 
   onKey(key) {
-    if (key === 'ArrowUp') this.item = (this.item + 2) % 3;
-    else if (key === 'ArrowDown') this.item = (this.item + 1) % 3;
-    else if ((key === 'ArrowLeft' || key === 'ArrowRight') && this.item === 2) this.cycleLevel(key === 'ArrowRight' ? 1 : 2);
+    const { items } = this;
+    const { go, cycle } = items[this.item];
+    if (key === 'ArrowUp') this.item = (this.item + items.length - 1) % items.length;
+    else if (key === 'ArrowDown') this.item = (this.item + 1) % items.length;
+    else if ((key === 'ArrowLeft' || key === 'ArrowRight') && cycle) cycle(key === 'ArrowRight' ? 1 : -1);
+    else if ((key === 'Enter' || key === ' ') && cycle) cycle(1);
     else if (key === 'Enter' || key === ' ') {
-      if (this.item === 2) return this.cycleLevel(1);
       Sound.play('select');
-      Game.show(new Select({ ...this.opts, players: this.item === 0 ? 1 : 2 }));
+      go();
       return;
     } else return;
     Sound.play('cursor');
   }
 
-  cycleLevel(step) {
-    this.opts.level = LEVELS[(LEVELS.indexOf(this.opts.level) + step) % 3];
-    Sound.play('cursor');
-  }
-
   onClick(x, y) {
-    const i = Math.floor((y - 150) / 16);
-    if (i >= 0 && i < 3) {
+    const i = Math.floor((y - this.rows.y + 14) / this.rows.h);
+    if (i >= 0 && i < this.items.length) {
       this.item = i;
       this.onKey('Enter');
     }
@@ -63,15 +77,20 @@ class Title {
 
   draw(ctx) {
     backdrop(ctx, this.t);
-    text(ctx, 'MORTAL', W / 2, 74, { size: 40, align: 'center', color: 'gold', font: 'MKTitle', shadow: '#600' });
-    text(ctx, 'HANGMAN', W / 2, 118, { size: 40, align: 'center', color: 'gold', font: 'MKTitle', shadow: '#600' });
-    text(ctx, 'AN EDUCATIONAL FIGHTING GAME', W / 2, 134, { size: 7, align: 'center', color: '#c33' });
-    this.items.forEach((label, i) => {
+    text(ctx, 'MORTAL', W / 2, 66, { size: 40, align: 'center', color: 'gold', font: 'MKTitle', shadow: '#600' });
+    text(ctx, 'HANGMAN', W / 2, 108, { size: 40, align: 'center', color: 'gold', font: 'MKTitle', shadow: '#600' });
+    text(ctx, 'AN EDUCATIONAL FIGHTING GAME', W / 2, 124, { size: 7, align: 'center', color: '#c33' });
+    const { rows } = this;
+    this.items.forEach(({ label }, i) => {
       const sel = i === this.item;
-      text(ctx, (sel ? '> ' : '') + label + (sel ? ' <' : ''), W / 2, 160 + i * 16, { size: 10, align: 'center', color: sel ? 'gold' : '#888' });
+      const y = rows.y + i * rows.h;
+      ctx.fillStyle = sel ? 'rgba(120, 16, 16, 0.75)' : 'rgba(40, 6, 6, 0.6)';
+      ctx.fillRect(W / 2 - 105, y - 13, 210, rows.h - 2.5);
+      text(ctx, label, W / 2, y, { size: 11, align: 'center', color: sel ? 'gold' : '#b8a888' });
     });
-    if (Math.floor(this.t * 2) % 2 === 0) text(ctx, 'PRESS ENTER', W / 2, 222, { size: 8, align: 'center', color: '#fff' });
-    text(ctx, 'Sprites and sounds: Mortal Kombat II (Midway, 1993) via MK Warehouse', W / 2, 246, { size: 5, align: 'center', color: '#666', shadow: false });
+    if (this.news && this.t < 8) text(ctx, this.news, W / 2, 239, { size: 8, align: 'center', color: '#ffb0a0' });
+    else if (Math.floor(this.t * 2) % 2 === 0) text(ctx, TOUCH ? 'TAP ONE' : 'PRESS ENTER', W / 2, 238, { size: 7, align: 'center', color: '#fff' });
+    text(ctx, 'Sprites and sounds: Mortal Kombat II (Midway, 1993) via MK Warehouse', W / 2, 249, { size: 5, align: 'center', color: '#666', shadow: false });
   }
 }
 
@@ -81,12 +100,15 @@ class Select {
     this.t = 0;
     this.cursor = [[0, 0], [0, 3]];
     this.picks = [null, null];
-    this.who = 0;
+    this.who = opts.link ? Link.me : 0; // whose cursor moves; with two tablets, always your own
     this.locked = false;
-    this.deck = opts.deck || new WordDeck(WORDS);
+    // The same shuffled deck carries over from fight to fight, until the word level changes.
+    const same = opts.deck && opts.deckLevel === opts.words;
+    this.deck = same ? opts.deck : new WordDeck(wordsFor(opts.words));
     this.previews = [new Fighter('liukang', 0), new Fighter('reptile', 1)];
     this.syncPreview(0);
     this.syncPreview(1);
+    if (opts.link && Link.theirPick) this.showTheirs();
     Keyboard.show(false);
     Sound.music('selectMusic', 0.45);
   }
@@ -143,6 +165,12 @@ class Select {
     this.picks[this.who] = slug;
     Sound.play('select');
     Sound.play(`name_${slug}`);
+    if (this.opts.link) {
+      this.locked = true;
+      Link.send({ t: 'pick', slug });
+      this.linkReady();
+      return;
+    }
     if (this.who === 0 && this.opts.players === 2) {
       this.who = 1;
       return;
@@ -153,6 +181,44 @@ class Select {
 
   run(p) {
     p.catch(err => console.error(err));
+  }
+
+  // Two tablets: their pick shows once they've made it, and with both in, the host deals the match.
+  showTheirs() {
+    const slug = Link.theirPick;
+    const row = SELECT_GRID.findIndex(r => r.includes(slug));
+    this.picks[1 - this.who] = slug;
+    this.cursor[1 - this.who] = [row, SELECT_GRID[row].indexOf(slug)];
+    this.syncPreview(1 - this.who);
+  }
+
+  linkReady() {
+    if (Link.theirPick && !this.picks[1 - this.who]) {
+      this.showTheirs();
+      Sound.play(`name_${Link.theirPick}`);
+    }
+    if (Link.role !== 'host' || !this.picks[0] || !this.picks[1]) return;
+    const m = { t: 'start', seed: Math.floor(Math.random() * 2 ** 31), arena: pickOf(ARENA_NAMES), words: this.opts.words, list: this.deck.peek(LINK_WORDS), picks: this.picks };
+    Link.send(m);
+    this.linkStart(m);
+  }
+
+  linkStart(m) {
+    Link.theirPick = null;
+    Link.moves = [];
+    this.picks = m.picks;
+    this.run(this.begin({ arena: m.arena, seed: m.seed, words: m.words, dealt: new DealtDeck(m.list, Link.role === 'host' ? this.deck : null) }));
+  }
+
+  async begin(match) {
+    await Clock.wait(1.3);
+    Sound.stopMusic();
+    Game.show(new Fight({ ...this.opts, ...match, p1: this.picks[0], p2: this.picks[1], deck: this.deck, deckLevel: this.opts.words, cpu: [false, false] }));
+  }
+
+  // Whether to show side i's cursor and fighter yet.
+  shown(i) {
+    return i === this.who || !!this.picks[i] || (i === 0 && !this.opts.link);
   }
 
   async cpuPick() {
@@ -178,7 +244,7 @@ class Select {
     this.locked = true;
     await Clock.wait(1.3);
     Sound.stopMusic();
-    Game.show(new Fight({ ...this.opts, p1: this.picks[0], p2: this.picks[1], deck: this.deck,
+    Game.show(new Fight({ ...this.opts, p1: this.picks[0], p2: this.picks[1], deck: this.deck, deckLevel: this.opts.words,
       cpu: [false, this.opts.players === 1] }));
   }
 
@@ -198,7 +264,7 @@ class Select {
     }));
     const blink = Math.floor(this.t * 6) % 2 === 0;
     for (const i of [0, 1]) {
-      if (i === 1 && this.who === 0 && !this.picks[1]) continue;
+      if (!this.shown(i)) continue;
       const [r, c] = this.cursor[i];
       const picked = this.picks[i];
       if (!picked && !blink && this.who === i) continue;
@@ -209,12 +275,14 @@ class Select {
         { size: 6, align: i === 0 ? 'left' : 'right', color: i === 0 ? '#ff4040' : '#5a8cff' });
     }
     for (const i of [0, 1]) {
-      if (i === 1 && this.who === 0 && !this.picks[1]) continue;
+      if (!this.shown(i)) continue;
       const f = this.previews[i];
       f.draw(ctx);
       text(ctx, f.def.name, i === 0 ? 52 : W - 52, GROUND + 10, { size: 7, align: 'center', color: 'gold' });
     }
-    const hint = this.locked ? '' : this.opts.players === 2 ? `PLAYER ${this.who + 1}: ARROWS TO MOVE, ENTER TO PICK` : 'ARROWS TO MOVE, ENTER TO PICK';
-    text(ctx, hint, W / 2, 251, { size: 5, align: 'center', color: '#aaa' });
+    const how = TOUCH ? 'TAP YOUR FIGHTER' : 'ARROWS TO MOVE, ENTER TO PICK';
+    const waiting = this.opts.link && this.picks[this.who] && !this.picks[1 - this.who];
+    const hint = waiting ? `WAITING FOR ${Link.peer} TO PICK` : this.locked ? '' : this.opts.link ? `${how} TO FACE ${Link.peer}` : this.opts.players === 2 ? `PLAYER ${this.who + 1}: ${how}` : how;
+    text(ctx, hint, W / 2, 252, { size: 7, align: 'center', color: '#ddd' });
   }
 }

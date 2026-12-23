@@ -1,14 +1,14 @@
-// The fight: best of three rounds. In each round two fighters share one SAT word. A right letter's
+// The fight: best of three rounds. In each round two fighters share one word. A right letter's
 // Scrabble value picks the attack and its damage, and the letter that completes the word is a special
-// move. A wrong letter, or 15 seconds without a guess, gets you punched and passes the turn. Empty a
+// move. A wrong letter, or running out of time, gets you punched and passes the turn. Empty a
 // health bar to take the round; in the round that decides the match the winner instead gets FINISH
-// HIM and one fresh word, with three tries, for the fatality.
+// HIM and one fresh word, with a few tries, for the fatality. The word level (js/hangman.js) sets the
+// time for each guess and the tries.
 
 const PUNISH_DAMAGE = 10;
-const TURN_SECONDS = 15;
 const ROUNDS_TO_WIN = 2;
-const FATALITY_MISSES = 3;
 const TOASTY_SECONDS = 2.5;
+const WINDOW = { x: 46, y: 38, w: W - 92, h: 76 }; // the word window
 const PRAISE = ['excellent', 'outstanding', 'superb', 'welldone'];
 
 class Fight {
@@ -18,7 +18,11 @@ class Fight {
     this.fighters = [new Fighter(opts.p1, 0), new Fighter(opts.p2, 1)];
     this.cpu = opts.cpu;
     this.fx = new Effects();
-    this.deck = opts.deck;
+    this.deck = opts.dealt || opts.deck;
+    this.link = !!opts.link;                             // the other player is on another tablet (js/link.js)
+    this.rand = this.link ? seeded(opts.seed) : Math.random; // for the chances that both tablets must agree on
+    this.turnNo = 0;
+    this.words = wordLevel(opts.words);
     this.turn = 0;
     this.streak = 0;
     this.round = null;
@@ -27,7 +31,7 @@ class Fight {
     this.state = 'intro';
     this.finishing = false;
     this.missesLeft = 0;
-    this.timeLeft = TURN_SECONDS;
+    this.timeLeft = this.words.seconds;
     this.attacker = null;
     this.banners = [];
     this.note = null;
@@ -54,7 +58,13 @@ class Fight {
     return Game.scene !== this;
   }
 
+  // Whether the fighter on side i is played on this device.
+  mine(i) {
+    return this.link ? i === Link.me : !this.cpu[i];
+  }
+
   player(i) {
+    if (this.link) return i === Link.me ? 'YOU' : Link.peer || '';
     return this.cpu[i] ? 'CPU' : this.cpu[1 - i] ? 'YOU' : `PLAYER ${i + 1}`;
   }
 
@@ -71,7 +81,7 @@ class Fight {
     this.fx.clear();
     this.dimTarget = 0;
     for (const f of this.fighters) f.reset();
-    this.turn = Math.random() < 0.5 ? 0 : 1;
+    this.turn = this.rand() < 0.5 ? 0 : 1;
     await Clock.wait(0.5);
     this.banner({ text: `ROUND ${this.roundNo}`, y: 150, size: 22, font: 'MK2' }, 1.6);
     await Promise.all([Sound.say(['round', `round${this.roundNo}`]), Clock.wait(1.4)]);
@@ -92,8 +102,13 @@ class Fight {
 
   awaitTurn() {
     this.state = 'input';
-    this.timeLeft = TURN_SECONDS;
-    Keyboard.enable(!this.cpu[this.turn]);
+    this.timeLeft = this.words.seconds;
+    this.turnNo++;
+    Keyboard.enable(this.mine(this.turn));
+    if (this.freeNext) {
+      this.freeNext = false;
+      if (this.mine(this.turn)) this.freeLetter();
+    }
     if (this.cpu[this.turn]) this.run(this.cpuTurn());
   }
 
@@ -113,7 +128,7 @@ class Fight {
       Game.show(new Select(this.opts));
       return;
     }
-    if (this.state === 'input' && !this.cpu[this.turn] && /^[A-Z]$/.test(key)) this.guess(key);
+    if (this.state === 'input' && this.mine(this.turn) && /^[A-Z]$/.test(key)) this.guess(key);
   }
 
   onClick(x, y) {
@@ -124,6 +139,7 @@ class Fight {
 
   // The clock ran out: it counts as a wrong guess.
   timeUp() {
+    this.tell(null);
     this.state = 'busy';
     Keyboard.enable(false);
     Sound.play('buzz');
@@ -137,10 +153,25 @@ class Fight {
       this.setNote(`"${letter}" WAS ALREADY GUESSED`, 1.2);
       return;
     }
+    this.tell(letter);
     Keyboard.mark(letter, result === 'hit');
     this.state = 'busy';
     Keyboard.enable(false);
     this.run(this.finishing ? this.fatalityGuess(letter, result) : this.fightGuess(letter, result));
+  }
+
+  // Two tablets: send this turn's guess (null when time ran out), and play theirs when it's in. The
+  // health bars go along to check that both fights still agree.
+  tell(letter) {
+    if (this.link && this.mine(this.turn)) Link.send({ t: 'go', n: this.turnNo, c: letter, hp: this.fighters.map(f => f.health) });
+  }
+
+  hear() {
+    const m = Link.moves.shift();
+    if (m.t === 'free') return this.giveLetter(m.c);
+    if (m.n !== this.turnNo || this.fighters.some((f, i) => f.health !== m.hp[i])) console.error(`The tablets disagree at turn ${this.turnNo}: ${JSON.stringify(m)}`);
+    if (m.c) this.guess(m.c);
+    else this.timeUp();
   }
 
   async fightGuess(letter, result) {
@@ -266,7 +297,7 @@ class Fight {
 
   // Dan Forden pops up now and then after a hit, more often after a big one.
   maybeToasty(vic, damage) {
-    if (vic.health > 0 && this.toastyT <= 0 && Math.random() < (damage >= 12 ? 0.3 : 0.08)) this.toasty();
+    if (vic.health > 0 && (this.link || this.toastyT <= 0) && this.rand() < (damage >= 12 ? 0.3 : 0.08)) this.toasty();
   }
 
   // One blow lands: damage, blood, the thud and the victim's grunt.
@@ -360,16 +391,31 @@ class Fight {
     this.toastyCaught = false;
   }
 
+  // With two tablets he's only for whoever landed the blow, who has the next guess.
+  get toastyMine() {
+    return !this.link || (!!this.attacker && this.mine(this.attacker.side));
+  }
+
   catchToasty() {
-    if (this.toastyCaught || !this.round || this.finishing) return;
+    if (this.toastyCaught || !this.round || this.finishing || !this.toastyMine) return;
     this.toastyCaught = true;
     this.toastyT = Math.min(this.toastyT, 0.4);
+    if (this.link && !(this.state === 'input' && this.mine(this.turn))) this.freeNext = true; // on their next turn, so both tablets give it at the same point
+    else this.freeLetter();
+  }
+
+  freeLetter() {
     const hidden = [...new Set(this.round.word)].filter(c => !this.round.guessed.has(c));
     if (hidden.length < 2) {
       this.setNote('TOASTY! (NO FREE LETTER ON THE LAST ONE)', 1.8);
       return;
     }
     const c = pickOf(hidden);
+    if (this.link) Link.send({ t: 'free', c });
+    this.giveLetter(c);
+  }
+
+  giveLetter(c) {
     this.round.guessed.add(c);
     Keyboard.mark(c, true);
     Sound.play('reveal');
@@ -391,7 +437,7 @@ class Fight {
     await Clock.wait(1.8);
     this.turn = winner.side;
     this.attacker = winner;
-    this.missesLeft = FATALITY_MISSES;
+    this.missesLeft = this.words.tries;
     this.solvedFlash = 0;
     this.hideWindow = false;
     this.setNote(`${winner.def.name}: SOLVE IT FOR THE FATALITY`, 2.5);
@@ -510,8 +556,11 @@ class Fight {
       const before = Math.ceil(this.timeLeft);
       this.timeLeft -= dt;
       const now = Math.ceil(this.timeLeft);
-      if (now < before && now <= 5 && now > 0) Sound.play('cursor', 0.7);
-      if (this.timeLeft <= 0) this.timeUp();
+      if (now < before && now <= 5 && now > 0 && this.mine(this.turn)) Sound.play('cursor', 0.7);
+      const theirs = this.link && !this.mine(this.turn); // their tablet runs their clock
+      if (theirs) this.timeLeft = Math.max(0, this.timeLeft);
+      if (theirs && Link.moves.length) this.hear();
+      else if (this.timeLeft <= 0 && !theirs) this.timeUp();
     }
   }
 
@@ -571,29 +620,26 @@ class Fight {
 
   drawWindow(ctx) {
     if (!this.round || this.hideWindow) return;
-    const x = 70;
-    const y = 30;
-    const w = W - 140;
-    const h = 68;
+    const { x, y, w, h } = WINDOW;
     panel(ctx, x, y, w, h);
     const tries = this.missesLeft === 1 ? '1 TRY LEFT' : `${this.missesLeft} TRIES LEFT`;
-    const header = this.finishing ? `FATALITY WORD - ${tries}` : `ROUND ${this.roundNo} - DEFINITION`;
-    text(ctx, header, W / 2, y + 7, { size: 5.5, align: 'center', color: this.finishing ? '#ff5050' : '#d9a640' });
+    const header = this.finishing ? `FATALITY WORD - ${tries}` : `ROUND ${this.roundNo} - ${this.words.hints ? 'HINT' : 'DEFINITION'}`;
+    text(ctx, header, W / 2, y + 8, { size: 6, align: 'center', color: this.finishing ? '#ff5050' : '#d9a640' });
     // Definition, shrinking the type until it fits in three lines.
-    let size = 7;
+    let size = 12;
     let lines = wrap(ctx, this.round.definition, w - 12, size);
-    while (lines.length > 3 && size > 5) lines = wrap(ctx, this.round.definition, w - 12, (size -= 0.5));
-    lines.forEach((l, i) => text(ctx, l, W / 2, y + 15 + i * (size + 1), { size, align: 'center', color: '#f2f2f2' }));
+    while ((lines.length > 3 || (lines.length > 2 && size > 8.5) || (lines.length > 1 && size > 10.5)) && size > 5) lines = wrap(ctx, this.round.definition, w - 12, (size -= 0.5));
+    lines.forEach((l, i) => text(ctx, l, W / 2, y + 19 + (lines.length === 1 ? 5 : 0) + i * (size + 1.2), { size, align: 'center', color: '#f2f2f2' }));
     // The word: letters found so far over underscores. When an unfinished word is being dropped,
     // the letters nobody found show too, flashing red.
     const word = this.round.word;
-    const slot = Math.min(13, (w - 16) / word.length);
+    const slot = Math.min(18, (w - 16) / word.length);
     const startX = W / 2 - (slot * word.length) / 2;
-    const base = y + 45;
+    const base = y + 58;
     const pattern = this.round.pattern();
     const glow = this.solvedFlash && Math.floor(Clock.now * 8) % 2 === 0;
     const flash = Math.floor(Clock.now * 6) % 2 === 0;
-    const size2 = Math.min(12, slot * 0.95);
+    const size2 = Math.min(15, slot * 0.95);
     for (let i = 0; i < word.length; i++) {
       const cx = startX + slot * i + slot / 2;
       ctx.fillStyle = '#d9a640';
@@ -601,25 +647,16 @@ class Fight {
       if (pattern[i]) text(ctx, pattern[i], cx, base, { size: size2, align: 'center', color: glow ? '#ffffff' : 'gold' });
       else if (this.revealing) text(ctx, word[i], cx, base, { size: size2, align: 'center', color: flash ? '#ff2a2a' : '#ffffff' });
     }
-    // Letters guessed so far: found in gold, misses in red.
-    const used = [...this.round.guessed];
-    const lead = used.length ? 'GUESSED: ' : 'GUESSED: NONE YET';
-    let gx = W / 2 - textWidth(ctx, lead + used.join(' '), 6) / 2;
-    text(ctx, lead, gx, y + 55, { size: 6, color: '#999' });
-    gx += textWidth(ctx, lead, 6);
-    for (const c of used) {
-      text(ctx, c, gx, y + 55, { size: 6, color: word.includes(c) ? '#f4c542' : '#ff3030' });
-      gx += textWidth(ctx, c + ' ', 6);
-    }
     // Whose turn it is, or what just happened.
     const msg = this.note ? this.note.str : this.prompt();
-    if (msg) text(ctx, msg, W / 2, y + 64.5, { size: 6, align: 'center', color: this.note ? '#ffe36a' : '#fff' });
+    if (msg) text(ctx, msg, W / 2, y + 71.5, { size: 7.5, align: 'center', color: this.note ? '#ffe36a' : '#fff' });
   }
 
   prompt() {
     if (this.state !== 'input') return '';
     const f = this.fighters[this.turn];
     if (this.cpu[this.turn]) return `${f.def.name} (CPU) IS THINKING...`;
+    if (this.link) return this.mine(this.turn) ? 'YOUR TURN: PICK A LETTER' : this.timeLeft > 0 ? `${Link.peer} IS PICKING A LETTER...` : `WAITING FOR ${Link.peer}...`;
     const who = this.cpu[1 - this.turn] ? '' : `${this.player(this.turn)}: `;
     return `${who}${f.def.name}, PICK A LETTER`;
   }
@@ -644,7 +681,7 @@ class Fight {
         blit(ctx, sheet, wins, left + (label[2] + 6) * s, 46 + (label[3] - wins[3]) * s, false, s);
         if (this.state === 'over') {
           text(ctx, this.result, W / 2, 84, { size: 9, align: 'center', color: this.result === 'FATALITY' ? '#ff3030' : '#bbb' });
-          if (Math.floor(Clock.now * 2) % 2 === 0) text(ctx, 'PRESS ENTER TO FIGHT AGAIN', W / 2, 250, { size: 8, align: 'center', color: 'gold' });
+          if (Math.floor(Clock.now * 2) % 2 === 0) text(ctx, TOUCH ? 'TAP TO FIGHT AGAIN' : 'PRESS ENTER TO FIGHT AGAIN', W / 2, 250, { size: 8, align: 'center', color: 'gold' });
         }
       } else if (b.text) {
         text(ctx, b.text, W / 2, b.y || 130, { size: b.size || 14, align: 'center', color: 'gold', font: b.font || 'MKTitle' });
@@ -659,8 +696,8 @@ class Fight {
     const left = W - r[2] * slide;
     blit(ctx, Images[ASSETS.props.image], r, left, H - r[3], false);
     text(ctx, 'TOASTY!', left + r[2] / 2, H - r[3] - 10, { size: 8, align: 'center', color: '#ff9030' });
-    if (!this.toastyCaught && Math.floor(Clock.now * 5) % 2 === 0) {
-      text(ctx, 'SPACE OR TAP: FREE LETTER', left + r[2] / 2 - 18, H - r[3] - 2, { size: 5.5, align: 'center', color: '#fff' });
+    if (!this.toastyCaught && this.toastyMine && Math.floor(Clock.now * 5) % 2 === 0) {
+      text(ctx, TOUCH ? 'TAP HIM: FREE LETTER' : 'SPACE OR CLICK: FREE LETTER', left + r[2] / 2 - 22, H - r[3] - 2, { size: 6.5, align: 'center', color: '#fff' });
     }
   }
 }

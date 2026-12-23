@@ -5,6 +5,8 @@ const H = 254;
 const GROUND = 236;
 const GOLD = ['#fff6b0', '#f4c542', '#a8650c'];
 
+const TOUCH = matchMedia('(any-pointer: coarse)').matches; // say TAP instead of naming keys
+
 const Images = {};
 
 function loadImages(paths) {

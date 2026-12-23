@@ -18,6 +18,17 @@ function attackFor(letter, count) {
   return { kind, value, damage: 4 + 2 * value + extra, finisher: 16 + 2 * value + extra };
 }
 
+// How hard the words are. Each entry in data/words.js is [word, clue, level]; easier words come
+// with more time to think and more tries at the fatality.
+const WORD_LEVELS = [
+  { id: 'K-2', name: 'GRADES K-2', level: 1, seconds: 45, tries: 6, hints: true },
+  { id: '3-5', name: 'GRADES 3-5', level: 2, seconds: 30, tries: 5, hints: true },
+  { id: '6-8', name: 'GRADES 6-8', level: 3, seconds: 20, tries: 4 },
+  { id: 'SAT', name: 'SAT PREP', level: 4, seconds: 15, tries: 3 },
+];
+const wordLevel = id => WORD_LEVELS.find(l => l.id === id) || WORD_LEVELS[1];
+const wordsFor = id => WORDS.filter(w => w[2] === wordLevel(id).level);
+
 class WordRound {
   constructor(entry) {
     this.word = entry[0];
